@@ -1,0 +1,216 @@
+// Cloud Gaming Demo App (single-file React component)
+// - Uses Tailwind CSS utility classes (assumes Tailwind is set up in your project)
+// - Minimal WebRTC client stub for receiving a remote video stream (signaling server required)
+// - Authentication + lobby + stream player UI
+// - This is a frontend-only scaffold. A production cloud-gaming site requires a backend to
+//   spin up game instances, capture game video, encode it, and relay via WebRTC or WebRTC-backed SFU.
+//
+// IMPORTANT: This code is educational. It contains placeholders for signaling/server endpoints
+// (e.g. /api/signaling or wss://... for WebSocket). Replace those with your real server URLs.
+
+import React, {useEffect, useRef, useState} from 'react';
+
+export default function CloudGamingApp(){
+  // --- Auth state (very simple demo) ---
+  const [user, setUser] = useState(null);
+  const [username, setUsername] = useState('');
+
+  // --- Lobby / session state ---
+  const [sessions, setSessions] = useState([ /* example session objects */ ]);
+  const [selectedSession, setSelectedSession] = useState(null);
+
+  // --- WebRTC & streaming ---
+  const videoRef = useRef(null);
+  const pcRef = useRef(null);
+  const wsRef = useRef(null);
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [connectionError, setConnectionError] = useState(null);
+
+  // Mock login -- in real app call backend
+  function handleLogin(e){
+    e.preventDefault();
+    if(!username.trim()) return;
+    // pretend we authenticated and got a user object
+    setUser({name: username.trim(), id: Math.random().toString(36).slice(2,9)});
+    // fetch available sessions from backend (placeholder)
+    setSessions([
+      {id: 's1', title: 'Rocket Rally - Low Latency', players: 1},
+      {id: 's2', title: 'Fantasy Quest - High GPU', players: 0},
+    ]);
+  }
+
+  // Join session and start WebRTC receive-only connection
+  async function joinSession(session){
+    setSelectedSession(session);
+    setIsConnecting(true);
+    setConnectionError(null);
+
+    try{
+      // Open a WebSocket to your signaling server (replace with your real URL)
+      const ws = new WebSocket('wss://your-signaling-server.example/ws');
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        console.log('Signaling connected');
+        // Tell server we want to join session and receive stream
+        ws.send(JSON.stringify({type: 'join', sessionId: session.id, role: 'viewer'}));
+      };
+
+      ws.onmessage = async (evt) => {
+        const msg = JSON.parse(evt.data);
+        if(msg.type === 'offer'){
+          // Server sends an SDP offer coming from the game host/encoder
+          const pc = createPeerConnection();
+          pcRef.current = pc;
+
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.offer));
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+
+          // Send answer back to signaling server
+          ws.send(JSON.stringify({type: 'answer', answer: pc.localDescription, sessionId: session.id}));
+        } else if(msg.type === 'iceCandidate'){
+          try{
+            await pcRef.current?.addIceCandidate(new RTCIceCandidate(msg.candidate));
+          }catch(e){ console.warn('Failed to add candidate', e); }
+        } else if(msg.type === 'sessionList'){
+          // optional: update lobby sessions
+          setSessions(msg.sessions);
+        }
+      };
+
+      ws.onclose = () => { console.log('Signaling closed'); };
+      ws.onerror = (e) => { console.error('WS error', e); };
+
+    }catch(err){
+      console.error(err);
+      setConnectionError('Failed to connect to signaling server');
+      setIsConnecting(false);
+    }
+  }
+
+  // Create RTCPeerConnection configured to receive remote video/audio
+  function createPeerConnection(){
+    const pc = new RTCPeerConnection({
+      iceServers: [
+        {urls: 'stun:stun.l.google.com:19302'}
+      ]
+    });
+
+    pc.ontrack = (event) => {
+      // Attach remote stream to video element
+      if(videoRef.current){
+        // event.streams[0] is the MediaStream from remote
+        videoRef.current.srcObject = event.streams[0];
+      }
+    };
+
+    pc.onicecandidate = (event) => {
+      if(event.candidate && wsRef.current){
+        wsRef.current.send(JSON.stringify({type:'iceCandidate', candidate: event.candidate, sessionId: selectedSession?.id}));
+      }
+    };
+
+    return pc;
+  }
+
+  // Leave session and cleanup
+  function leaveSession(){
+    try{ pcRef.current?.close(); }catch(e){}
+    try{ wsRef.current?.close(); }catch(e){}
+    pcRef.current = null;
+    wsRef.current = null;
+    if(videoRef.current) videoRef.current.srcObject = null;
+    setSelectedSession(null);
+    setIsConnecting(false);
+  }
+
+  // Simple UI components
+  if(!user){
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+        <div className="w-full max-w-md p-6 bg-white shadow rounded">
+          <h1 className="text-2xl font-semibold mb-4">Cloud Gaming Demo</h1>
+          <form onSubmit={handleLogin} className="space-y-4">
+            <label className="block">
+              <div className="text-sm text-gray-600 mb-1">Username</div>
+              <input value={username} onChange={e=>setUsername(e.target.value)} className="w-full border rounded px-3 py-2" placeholder="Enter a name" />
+            </label>
+            <button className="w-full bg-indigo-600 text-white py-2 rounded">Join</button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-gray-100 to-white p-6">
+      <header className="max-w-6xl mx-auto flex items-center justify-between mb-6">
+        <h2 className="text-xl font-bold">Cloud Gaming — Welcome, {user.name}</h2>
+        <div className="space-x-2">
+          <button onClick={()=>{setUser(null); leaveSession();}} className="px-3 py-1 border rounded">Logout</button>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto grid grid-cols-3 gap-6">
+        {/* Lobby / Sessions */}
+        <section className="col-span-1 bg-white p-4 rounded shadow">
+          <h3 className="font-semibold mb-3">Available Sessions</h3>
+          <ul className="space-y-2">
+            {sessions.map(s=> (
+              <li key={s.id} className="flex items-center justify-between border rounded p-2">
+                <div>
+                  <div className="font-medium">{s.title}</div>
+                  <div className="text-sm text-gray-500">Players: {s.players}</div>
+                </div>
+                <div className="flex flex-col gap-2">
+                  <button onClick={()=>joinSession(s)} className="text-sm bg-green-600 text-white px-3 py-1 rounded">Play</button>
+                </div>
+              </li>
+            ))}
+            {sessions.length===0 && <li className="text-gray-500">No sessions currently.</li>}
+          </ul>
+        </section>
+
+        {/* Video / Stream Area */}
+        <section className="col-span-2 bg-black rounded-lg overflow-hidden shadow-lg flex flex-col">
+          <div className="p-3 bg-gray-900 text-white flex items-center justify-between">
+            <div className="font-semibold">{selectedSession ? selectedSession.title : 'No session selected'}</div>
+            <div className="text-sm text-gray-300">Latency: <span className="font-mono">-- ms</span></div>
+          </div>
+
+          <div className="flex-1 p-4 flex flex-col md:flex-row gap-4">
+            <div className="flex-1 bg-gray-800 rounded flex items-center justify-center">
+              <video ref={videoRef} autoPlay playsInline controls={false} className="w-full h-full object-cover" />
+              {!selectedSession && (
+                <div className="absolute text-white text-center">Select a session to watch the stream</div>
+              )}
+            </div>
+
+            <aside className="w-full md:w-80 bg-white rounded p-3">
+              <h4 className="font-semibold mb-2">Controls</h4>
+              {selectedSession ? (
+                <>
+                  <button onClick={leaveSession} className="w-full bg-red-600 text-white py-2 rounded mb-2">Leave Session</button>
+                  <div className="text-sm text-gray-600">Input: Keyboard & Gamepad support expected. In production you'd forward input events to the game server using a low-latency UDP/TCP channel or WebRTC data channel.</div>
+                </>
+              ) : (
+                <div className="text-gray-600 text-sm">When you join a session the remote game video will appear here. This demo uses WebRTC signaling placeholders.</div>
+              )}
+
+              <div className="mt-4">
+                <h5 className="font-medium mb-2">Chat (demo)</h5>
+                <div className="h-32 border rounded p-2 text-sm text-gray-600 overflow-auto">Chat messages would appear here (connect to your chat server).</div>
+              </div>
+            </aside>
+          </div>
+        </section>
+      </main>
+
+      <footer className="max-w-6xl mx-auto mt-6 text-sm text-gray-500">Demo UI • Replace signaling URL and backend logic with your own infrastructure.</footer>
+    </div>
+  );
+}
+MIT License
+Copyright (c) 2025 [Shanmukha Sri Sai Puvvada]
+Permission is hereby granted, free of charge, to any person obtaining a copy...
